@@ -253,16 +253,10 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
     bootstrappedUidRef.current = uid;
 
     const settingsRef = doc(db, 'companySettings', uid);
+    let settingsExists = false;
     try {
       const settingsSnap = await getDoc(settingsRef);
-      if (!settingsSnap.exists()) {
-        const defaults = createDefaultCompanySettings(uid);
-        await setDoc(settingsRef, {
-          ...defaults,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
+      settingsExists = settingsSnap.exists();
     } catch (error) {
       if (isFirestoreOfflineError(error)) {
         bootstrappedUidRef.current = null;
@@ -275,7 +269,43 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
         return;
       }
-      handleFirestoreError(error, OperationType.WRITE, `companySettings/${uid}`);
+      handleFirestoreError(error, OperationType.GET, `companySettings/${uid}`);
+    }
+
+    if (!settingsExists) {
+      try {
+        const defaults = createDefaultCompanySettings(uid);
+        await setDoc(settingsRef, {
+          ...defaults,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        if (isFirestoreOfflineError(error)) {
+          bootstrappedUidRef.current = null;
+          setDataLoading(false);
+          return;
+        }
+        const code =
+          typeof error === 'object' && error !== null && 'code' in error
+            ? String((error as { code?: unknown }).code || '')
+            : '';
+        if (code === 'permission-denied') {
+          console.error(
+            'Firestore Error (bootstrap companySettings):',
+            error instanceof Error ? error.message : String(error)
+          );
+          setDataLoading(false);
+          pushToast({
+            type: 'error',
+            title: 'Company settings rule mismatch',
+            description:
+              'Publish the updated firestore.rules in omega-consutant (with landline, udyamNumber, panNumber, and signatureUrl allowed on companySettings), then reload.',
+          });
+        } else {
+          handleFirestoreError(error, OperationType.CREATE, `companySettings/${uid}`);
+        }
+      }
     }
 
     try {
@@ -1105,24 +1135,40 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
             ...commonFields,
             createdAt: serverTimestamp(),
           });
-
-          // Increment quotation serial counter automatically
-          const nextSerial = Math.max(1, (settings.nextSerialNumber || 1) + 1);
-          await updateDoc(doc(db, 'companySettings', user.uid), {
-            nextSerialNumber: nextSerial,
-            updatedAt: serverTimestamp(),
-          });
-
-          return {
-            id: newId,
-            ownerId: user.uid,
-            ...commonFields,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          } as Quotation;
         } catch (error) {
           handleFirestoreError(error, OperationType.CREATE, `quotations/${newId}`);
         }
+
+        // Increment quotation serial counter independently so a counter error never masks a successful save
+        try {
+          const settingsRef = doc(db, 'companySettings', user.uid);
+          const settingsSnap = await getDoc(settingsRef);
+          const nextSerial = Math.max(1, (settings.nextSerialNumber || 1) + 1);
+          if (settingsSnap.exists()) {
+            await updateDoc(settingsRef, {
+              nextSerialNumber: nextSerial,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const defaults = createDefaultCompanySettings(user.uid);
+            await setDoc(settingsRef, {
+              ...defaults,
+              nextSerialNumber: nextSerial,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (counterErr) {
+          console.warn('Quotation saved, but could not increment serial counter:', counterErr);
+        }
+
+        return {
+          id: newId,
+          ownerId: user.uid,
+          ...commonFields,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        } as Quotation;
       }
     },
     [user, settings.nextSerialNumber]
@@ -1227,7 +1273,7 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
         state: truncateString(data.customer.state, 80),
       };
 
-      const sanitizedLineItems = computed.items.slice(0, 60).map((item) => ({
+      const sanitizedLineItems = computed.items.slice(0, 50).map((item) => ({
         id: item.id || generateSafeId('poitem'),
         description: truncateString(item.description.trim() || 'Item', 300),
         quantity: item.quantity,
@@ -1284,24 +1330,40 @@ export const AppDataProvider: React.FC<{ children: React.ReactNode }> = ({ child
             ...commonFields,
             createdAt: serverTimestamp(),
           });
-
-          // Increment Purchase Order serial counter independently of Quotation counter
-          const nextPoSerial = Math.max(1, (settings.nextPoSerialNumber || 1) + 1);
-          await updateDoc(doc(db, 'companySettings', user.uid), {
-            nextPoSerialNumber: nextPoSerial,
-            updatedAt: serverTimestamp(),
-          });
-
-          return {
-            id: newId,
-            ownerId: user.uid,
-            ...commonFields,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          } as PurchaseOrder;
         } catch (error) {
           handleFirestoreError(error, OperationType.CREATE, `purchaseOrders/${newId}`);
         }
+
+        // Increment Purchase Order serial counter independently so a counter error never masks a successful save
+        try {
+          const settingsRef = doc(db, 'companySettings', user.uid);
+          const settingsSnap = await getDoc(settingsRef);
+          const nextPoSerial = Math.max(1, (settings.nextPoSerialNumber || 1) + 1);
+          if (settingsSnap.exists()) {
+            await updateDoc(settingsRef, {
+              nextPoSerialNumber: nextPoSerial,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const defaults = createDefaultCompanySettings(user.uid);
+            await setDoc(settingsRef, {
+              ...defaults,
+              nextPoSerialNumber: nextPoSerial,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (counterErr) {
+          console.warn('Purchase order saved, but could not increment serial counter:', counterErr);
+        }
+
+        return {
+          id: newId,
+          ownerId: user.uid,
+          ...commonFields,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        } as PurchaseOrder;
       }
     },
     [user, settings.nextPoSerialNumber]
